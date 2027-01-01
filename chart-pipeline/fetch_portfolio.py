@@ -95,6 +95,30 @@ def fix_scale_discontinuity(df, symbol, interval_id):
     return df
 
 
+def drop_blank_bars(df, symbol, interval_id):
+    """
+    Remove every bar that has no open, high, low or close price.
+
+    Yahoo Finance sometimes returns a volume but no prices for the newest LSE
+    daily bar until later in the day (seen 2026-12-24 to 2027-01-01). A blank
+    bar must never reach a CSV or the dashboard.
+
+    When the newest DAILY bar is blank it also prints a line that starts with
+    "HOLD:". The live page can already hold that day's prices, so the morning
+    routine does not push on a HOLD line.
+    """
+    blank = df[["Open", "High", "Low", "Close"]].isna().any(axis=1)
+    if not blank.any():
+        return df
+
+    days = ", ".join(str(d)[:16] for d in df.index[blank][-3:])
+    print(f"\n    WARNING  {symbol}/{interval_id}: dropped {int(blank.sum())} bar(s) "
+          f"with no price (latest: {days})")
+    if interval_id == "1day" and bool(blank.iloc[-1]):
+        print(f"    HOLD: {symbol} newest daily bar {str(df.index[-1])[:10]} has no price")
+    return df[~blank].copy()
+
+
 def fetch_ohlcv(symbol, yf_symbol, interval_id):
     """
     Fetch OHLCV data from Yahoo Finance via yfinance.
@@ -112,6 +136,10 @@ def fetch_ohlcv(symbol, yf_symbol, interval_id):
 
         if df is None or df.empty:
             return None, "No data returned"
+
+        df = drop_blank_bars(df, symbol, interval_id)
+        if df.empty:
+            return None, "Every bar returned has no price"
 
         # Detect currency and convert pence -> pounds where needed.
         # Yahoo Finance returns some LSE ETFs in GBp (pence); normalise to GBP.
@@ -131,7 +159,11 @@ def fetch_ohlcv(symbol, yf_symbol, interval_id):
 
         # Fix any 100× scale discontinuities (Yahoo Finance data quality issue
         # where some bars are returned in different units than the rest).
-        df = fix_scale_discontinuity(df, symbol, interval_id)
+        # Only LSE tickers (.L) can have the GBP/GBp mix. A non-LSE series
+        # (NVDA) can rise over 10x for real, so the median test would
+        # corrupt it (2026-12-14: 67 NVDA weekly bars wrongly divided by 100).
+        if yf_symbol.upper().endswith(".L"):
+            df = fix_scale_discontinuity(df, symbol, interval_id)
 
         # Standardise columns to lowercase
         df = df.reset_index()
