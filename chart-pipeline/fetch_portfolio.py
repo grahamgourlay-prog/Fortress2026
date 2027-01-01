@@ -119,6 +119,29 @@ def drop_blank_bars(df, symbol, interval_id):
     return df[~blank].copy()
 
 
+def fold_extra_week(df, symbol, interval_id):
+    """
+    Yahoo Finance sometimes adds the latest trading day as an extra bar after
+    the current weekly bar. That week then counts twice in every average
+    (seen 2027-01-01: NVDA 20-week average 182.28, correct 186.25).
+
+    When the last weekly bar starts less than 6 days after the bar before it,
+    fold it into that bar.
+    """
+    if interval_id != "1week" or len(df) < 2:
+        return df
+    if (df.index[-1] - df.index[-2]).days >= 6:
+        return df
+
+    last, prev = df.iloc[-1], df.index[-2]
+    df = df.iloc[:-1].copy()
+    df.loc[prev, "High"]  = max(df.loc[prev, "High"], last["High"])
+    df.loc[prev, "Low"]   = min(df.loc[prev, "Low"],  last["Low"])
+    df.loc[prev, "Close"] = last["Close"]
+    print(f"\n    NOTE  {symbol}/{interval_id}: folded an extra bar into the week of {str(prev)[:10]}")
+    return df
+
+
 def fetch_ohlcv(symbol, yf_symbol, interval_id):
     """
     Fetch OHLCV data from Yahoo Finance via yfinance.
@@ -140,6 +163,7 @@ def fetch_ohlcv(symbol, yf_symbol, interval_id):
         df = drop_blank_bars(df, symbol, interval_id)
         if df.empty:
             return None, "Every bar returned has no price"
+        df = fold_extra_week(df, symbol, interval_id)
 
         # Detect currency and convert pence -> pounds where needed.
         # Yahoo Finance returns some LSE ETFs in GBp (pence); normalise to GBP.
